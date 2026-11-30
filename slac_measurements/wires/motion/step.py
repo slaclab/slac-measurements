@@ -6,6 +6,8 @@ import slac_measurements.utils
 
 _WIRE_TOLERANCE = 250  # microns
 _WIRE_RETRACT_WAIT = 2  # seconds
+_MOVE_TIMEOUT_MARGIN = 1.25
+_MOVE_TIMEOUT_MIN_EXTRA_S = 10.0
 
 logger = logging.getLogger(__name__)
 
@@ -56,18 +58,20 @@ def move_to_step_position(
     position_index,
     total_positions,
     positions,
-    beam_rate=None,
+    record_rate=None,
 ):
     """Move wire to a step position and wait for arrival.
 
-    ``beam_rate`` is the rate (Hz) the buffer records shots at; it sets the
-    data-taking speed. Defaults to ``device.beam_rate``.
+    ``record_rate`` is the rate (Hz) shots are recorded at; it sets the
+    data-taking speed. Buffered callers should pass the collection's
+    ``_wire_rate()`` so the speed matches the buffer sizing. Defaults to
+    ``device.beam_rate`` (correct only when no rate mask applies).
     """
 
     def calculate_speed():
         if position_index % 2 == 0:
             return int(device.speed_max)
-        rate = device.beam_rate if beam_rate is None else beam_rate
+        rate = device.beam_rate if record_rate is None else record_rate
         position_delta = positions[position_index] - positions[position_index - 1]
         speed = (position_delta / device.scan_pulses) * rate
         return int(speed)
@@ -79,12 +83,38 @@ def move_to_step_position(
         total_positions,
     )
 
-    device.speed = calculate_speed()
+    speed = calculate_speed()
+    # The IOC clamps commanded speed to speed_max; time the move at the speed
+    # the motor will actually run.
+    timeout_s = _move_timeout_s(
+        abs(position - device.motor_rbv), min(speed, device.speed_max)
+    )
+
+    device.speed = speed
     device.motor = position
 
     if not slac_measurements.utils.wait_until(
         lambda: abs(device.motor_rbv - position) < _WIRE_TOLERANCE,
+        timeout=timeout_s,
     ):
         raise RuntimeError(
-            f"{device.name} did not reach position {position} after 10s."
+            f"{device.name} did not reach position {position} after {timeout_s:.1f}s."
         )
+
+
+def _move_timeout_s(distance, speed) -> float:
+    """Timeout (s) for a move of ``distance`` um at ``speed`` um/s.
+
+    Data-taking moves last ``scan_pulses / rate`` s (11.7 s for 350 pulses
+    at 30 Hz), so a fixed timeout is not enough at low rates.
+
+    A non-positive speed (e.g. beamless step test with beam_rate 0, where the
+    IOC sets the actual speed) has no expected duration; use the 10 s default.
+    """
+    if speed <= 0:
+        return _MOVE_TIMEOUT_MIN_EXTRA_S
+    expected_s = distance / speed
+    return max(
+        _MOVE_TIMEOUT_MARGIN * expected_s,
+        expected_s + _MOVE_TIMEOUT_MIN_EXTRA_S,
+    )

@@ -95,6 +95,11 @@ class CalculateBufferPointsTest(TestCase):
     def test_buffer_rate_not_below_wire_rate_is_unscaled(self):
         self.assertEqual(_calculate_buffer_points(350, 120, 120), 1453)
 
+    def test_rate_below_min_clamps_fudge(self):
+        # 1 Hz masked step rate: fudge held at its 10 Hz value (1.5) rather
+        # than extrapolated (~1.62 -> 1706 points). 350*3*1.5 + 1/6 -> 1575.
+        self.assertEqual(_calculate_buffer_points(350, 1), 1575)
+
 
 def _collection(beam_rate, rate_limit_hz, n_measurements=1200):
     """Minimal stand-in for a collection; avoids the log-dir setup validator."""
@@ -134,6 +139,16 @@ class EffectiveRateTest(TestCase):
             BaseWireMeasurementCollection._effective_buffer_rate(fake), 120
         )
 
+    def test_wire_rate_follows_buffer_when_flag_set(self):
+        fake = _collection(beam_rate=120, rate_limit_hz=30.0)
+        fake._WIRE_FOLLOWS_BUFFER_RATE = True
+        self.assertEqual(BaseWireMeasurementCollection._wire_rate(fake), 30.0)
+
+    def test_wire_rate_uses_beam_rate_when_flag_unset(self):
+        fake = _collection(beam_rate=120, rate_limit_hz=30.0)
+        fake._WIRE_FOLLOWS_BUFFER_RATE = False
+        self.assertEqual(BaseWireMeasurementCollection._wire_rate(fake), 120)
+
     def test_timeout_scales_with_rate_limit(self):
         unmasked = BaseWireMeasurementCollection._calculate_acquisition_timeout_s(
             _collection(beam_rate=120, rate_limit_hz=None)
@@ -153,6 +168,7 @@ class StepSpeedRateTest(TestCase):
         device.speed_max = 5000
         device.scan_pulses = 100
         device.beam_rate = 120
+        device.motor_rbv = 100
         return device
 
     def _move(self, device, **kwargs):
@@ -174,7 +190,7 @@ class StepSpeedRateTest(TestCase):
         # 1000 um / 100 pulses * 120 Hz
         self.assertEqual(device.speed, 1200)
 
-    def test_effective_rate_overrides_beam_rate(self, _wait):
+    def test_record_rate_overrides_beam_rate(self, _wait):
         device = self._device()
-        self._move(device, beam_rate=30.0)
+        self._move(device, record_rate=30.0)
         self.assertEqual(device.speed, 300)

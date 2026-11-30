@@ -58,6 +58,8 @@ class BaseWireMeasurementCollection(
 
     # True if the scan sets wire speed from the buffer's recording rate (step);
     # False if the motion IOC paces it for the full beam rate (OTF).
+    # Read only through _wire_rate() and _reserve_buffer() so buffer sizing
+    # and wire speed always agree.
     _WIRE_FOLLOWS_BUFFER_RATE: ClassVar[bool] = False
 
     def measure(self) -> WireMeasurementCollectionResult:
@@ -309,6 +311,17 @@ class BaseWireMeasurementCollection(
             self.beam_profile_device.beam_rate,
             getattr(self.buffer, "rate_limit_hz", None),
         )
+
+    def _wire_rate(self) -> float:
+        """Rate (Hz) the wire speed is computed for.
+
+        Matches the rate ``reserve_buffer`` used to size the buffer: the
+        buffer's recording rate if ``_WIRE_FOLLOWS_BUFFER_RATE``, otherwise
+        the full beam rate.
+        """
+        if self._WIRE_FOLLOWS_BUFFER_RATE:
+            return self._effective_buffer_rate()
+        return self.beam_profile_device.beam_rate
 
     def _calculate_acquisition_timeout_s(self) -> float:
         """Return timeout above minimum expected buffer acquisition time."""

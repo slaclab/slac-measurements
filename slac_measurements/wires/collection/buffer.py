@@ -114,8 +114,8 @@ def _calculate_buffer_points(pulses, rate, buffer_rate=None) -> int:
     sufficient for data collection while staying under the 20,000-point
     operational limit.
 
-    In the historical mode (120 Hz, 350 pulses), ~1,600 points are
-    required; this function returns 1,595. In the expected high-rate mode
+    In the historical mode (120 Hz, 350 pulses), this function returns
+    1,453 points. In the expected high-rate mode
     (16 kHz, 5,000 pulses), the function estimates ~19,166 points, still
     within the system limit.
 
@@ -134,7 +134,9 @@ def _calculate_buffer_points(pulses, rate, buffer_rate=None) -> int:
         return (np.log10(rate) - np.log10(_MIN_BEAM_RATE)) / _log_range()
 
     def _fudge(rate):
-        return 1.5 - 0.4 * _rate_factor(rate)
+        # Masked step rates can fall below _MIN_BEAM_RATE (e.g. 1 Hz BYKIK);
+        # cap the factor at its 10 Hz value instead of extrapolating.
+        return 1.5 - 0.4 * _rate_factor(max(rate, _MIN_BEAM_RATE))
 
     def _n_measurements(pulses, rate):
         return int(pulses * 3 * _fudge(rate) + rate / 6)
