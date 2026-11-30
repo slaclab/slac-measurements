@@ -175,8 +175,8 @@ class StepSpeedRateTest(TestCase):
         from slac_measurements.wires.motion.step import move_to_step_position
 
         move_to_step_position(
-            device,
-            MagicMock(),
+            device=device,
+            logger=MagicMock(),
             position=1100,
             position_index=1,
             total_positions=2,

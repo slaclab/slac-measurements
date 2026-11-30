@@ -85,7 +85,7 @@ class MoveToStepPositionTest(TestCase):
         positions = [100, 500, 900, 1200]
 
         move_to_step_position(
-            device,
+            device=device,
             position=500,
             position_index=1,
             total_positions=4,
@@ -100,7 +100,7 @@ class MoveToStepPositionTest(TestCase):
         positions = [100, 500, 900, 1200]
 
         move_to_step_position(
-            device,
+            device=device,
             position=100,
             position_index=0,
             total_positions=4,
@@ -117,7 +117,7 @@ class MoveToStepPositionTest(TestCase):
         positions = [100, 500]
 
         move_to_step_position(
-            device,
+            device=device,
             position=500,
             position_index=1,
             total_positions=2,
@@ -132,7 +132,7 @@ class MoveToStepPositionTest(TestCase):
         # 350 pulses at 30 Hz over 1000 um: speed 85 um/s, ~11.8 s move.
         device = self._make_device(motor_rbv=100)
         move_to_step_position(
-            device,
+            device=device,
             position=1100,
             position_index=1,
             total_positions=2,
@@ -150,7 +150,7 @@ class MoveToStepPositionTest(TestCase):
         device = self._make_device(motor_rbv=0)
         device.scan_pulses = 100
         move_to_step_position(
-            device,
+            device=device,
             position=1000,
             position_index=1,
             total_positions=2,
@@ -166,7 +166,7 @@ class MoveToStepPositionTest(TestCase):
         device = self._make_device(motor_rbv=0)
         device.scan_pulses = 100
         move_to_step_position(
-            device,
+            device=device,
             position=100000,
             position_index=1,
             total_positions=2,
@@ -182,7 +182,7 @@ class MoveToStepPositionTest(TestCase):
         device = self._make_device(motor_rbv=0)
         device.beam_rate = 0
         move_to_step_position(
-            device,
+            device=device,
             position=1000,
             position_index=1,
             total_positions=2,
@@ -198,7 +198,7 @@ class MoveToStepPositionTest(TestCase):
 
         with self.assertRaises(RuntimeError) as ctx:
             move_to_step_position(
-                device,
+                device=device,
                 position=500,
                 position_index=1,
                 total_positions=2,

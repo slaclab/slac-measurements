@@ -34,8 +34,8 @@ class StepWireMeasurementCollection(BaseWireMeasurementCollection):
         wire_rate = self._wire_rate()
         for index, position in enumerate(positions):
             move_to_step_position(
-                self.beam_profile_device,
-                self.logger,
+                device=self.beam_profile_device,
+                logger=self.logger,
                 position=position,
                 position_index=index,
                 total_positions=total_positions,
