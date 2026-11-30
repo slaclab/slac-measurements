@@ -53,11 +53,11 @@ def get_step_positions(device):
 def move_to_step_position(
     *,
     device,
-    logger=logger,
     position,
     position_index,
     total_positions,
     positions,
+    logger=logger,
     record_rate=None,
 ):
     """Move wire to a step position and wait for arrival.

@@ -23,11 +23,20 @@ def _get_username() -> str:
     raise BufferError("Could not determine current username for buffer reservation.")
 
 
-def effective_rate(beam_rate: float, rate_limit_hz: float | None) -> float:
+def rate_limit_hz(buf: Buffer | None) -> float | None:
+    """Mask rate limit (Hz) of ``buf``, or None if it records every shot.
+
+    Only CU ``EventDefinition`` buffers carry ``rate_limit_hz`` (set from the
+    BYKIK mask); SC ``BSABuffer`` has no such attribute.
+    """
+    return getattr(buf, "rate_limit_hz", None)
+
+
+def effective_rate(beam_rate: float, limit_hz: float | None) -> float:
     """Rate (Hz) at which a buffer records shots, given its mask rate limit."""
-    if rate_limit_hz is None:
+    if limit_hz is None:
         return beam_rate
-    return min(beam_rate, rate_limit_hz)
+    return min(beam_rate, limit_hz)
 
 
 def reserve_buffer(
@@ -73,7 +82,7 @@ def reserve_buffer(
         area=area,
     )
 
-    actual_limit_hz = getattr(buf, "rate_limit_hz", None)
+    actual_limit_hz = rate_limit_hz(buf)
     if actual_limit_hz != expected_limit_hz:
         buf.release()
         raise BufferError(

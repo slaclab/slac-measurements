@@ -309,7 +309,7 @@ class BaseWireMeasurementCollection(
         """
         return slac_measurements.wires.collection.buffer.effective_rate(
             self.beam_profile_device.beam_rate,
-            getattr(self.buffer, "rate_limit_hz", None),
+            slac_measurements.wires.collection.buffer.rate_limit_hz(self.buffer),
         )
 
     def _wire_rate(self) -> float:

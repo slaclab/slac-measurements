@@ -6,6 +6,7 @@ from slac_measurements.wires.collection.base import BaseWireMeasurementCollectio
 from slac_measurements.wires.collection.buffer import (
     BufferError,
     _calculate_buffer_points,
+    rate_limit_hz,
     reserve_buffer,
 )
 
@@ -83,6 +84,18 @@ class ReserveBufferTest(TestCase):
         with self.assertRaises(BufferError):
             reserve_buffer(beampath="CU_HXR", pulses=350, beam_rate=120, area="LTUH")
         buf.release.assert_called_once()
+
+
+class RateLimitHzTest(TestCase):
+    def test_event_definition_limit(self):
+        self.assertEqual(rate_limit_hz(_fake_buffer(rate_limit_hz=30.0)), 30.0)
+
+    def test_buffer_without_attr_is_none(self):
+        # SC BSABuffer has no rate_limit_hz.
+        self.assertIsNone(rate_limit_hz(MagicMock(spec=["n_measurements"])))
+
+    def test_no_buffer_is_none(self):
+        self.assertIsNone(rate_limit_hz(None))
 
 
 class CalculateBufferPointsTest(TestCase):
