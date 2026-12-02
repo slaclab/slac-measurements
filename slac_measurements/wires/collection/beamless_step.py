@@ -101,8 +101,8 @@ def _step_through_positions(
 
     for i, target in enumerate(positions):
         move_to_step_position(
-            device,
-            logger,
+            device=device,
+            logger=logger,
             position=target,
             position_index=i,
             total_positions=total,

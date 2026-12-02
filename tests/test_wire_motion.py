@@ -85,7 +85,7 @@ class MoveToStepPositionTest(TestCase):
         positions = [100, 500, 900, 1200]
 
         move_to_step_position(
-            device,
+            device=device,
             position=500,
             position_index=1,
             total_positions=4,
@@ -100,7 +100,7 @@ class MoveToStepPositionTest(TestCase):
         positions = [100, 500, 900, 1200]
 
         move_to_step_position(
-            device,
+            device=device,
             position=100,
             position_index=0,
             total_positions=4,
@@ -117,7 +117,7 @@ class MoveToStepPositionTest(TestCase):
         positions = [100, 500]
 
         move_to_step_position(
-            device,
+            device=device,
             position=500,
             position_index=1,
             total_positions=2,
@@ -127,6 +127,70 @@ class MoveToStepPositionTest(TestCase):
         expected_speed = int((400 / 350) * 120)
         self.assertEqual(device.speed, expected_speed)
 
+    @patch("slac_measurements.utils.wait_until", return_value=True)
+    def test_slow_data_move_timeout_scales_with_duration(self, mock_wait):
+        # 350 pulses at 30 Hz over 1000 um: speed 85 um/s, ~11.8 s move.
+        device = self._make_device(motor_rbv=100)
+        move_to_step_position(
+            device=device,
+            position=1100,
+            position_index=1,
+            total_positions=2,
+            positions=[100, 1100],
+            record_rate=30,
+        )
+        expected_s = 1000 / 85
+        timeout = mock_wait.call_args.kwargs["timeout"]
+        self.assertAlmostEqual(timeout, expected_s + 10.0)
+        self.assertGreater(timeout, 10.0)
+
+    @patch("slac_measurements.utils.wait_until", return_value=True)
+    def test_long_move_timeout_uses_margin(self, mock_wait):
+        # 1000 um at 10 um/s = 100 s: 1.25x margin (125 s) beats +10 s.
+        device = self._make_device(motor_rbv=0)
+        device.scan_pulses = 100
+        move_to_step_position(
+            device=device,
+            position=1000,
+            position_index=1,
+            total_positions=2,
+            positions=[0, 1000],
+            record_rate=1,
+        )
+        self.assertAlmostEqual(mock_wait.call_args.kwargs["timeout"], 125.0)
+
+    @patch("slac_measurements.utils.wait_until", return_value=True)
+    def test_timeout_uses_speed_max_when_request_exceeds_it(self, mock_wait):
+        # Requested 10000 um/s > speed_max 5000: IOC runs at 5000, so the
+        # 100000 um move takes 20 s -> timeout max(25, 30) = 30 s.
+        device = self._make_device(motor_rbv=0)
+        device.scan_pulses = 100
+        move_to_step_position(
+            device=device,
+            position=100000,
+            position_index=1,
+            total_positions=2,
+            positions=[0, 100000],
+            record_rate=10,
+        )
+        self.assertEqual(device.speed, 10000)
+        self.assertAlmostEqual(mock_wait.call_args.kwargs["timeout"], 30.0)
+
+    @patch("slac_measurements.utils.wait_until", return_value=True)
+    def test_zero_speed_uses_default_timeout(self, mock_wait):
+        # Beamless step test: beam_rate 0 -> speed 0; still moves, 10 s wait.
+        device = self._make_device(motor_rbv=0)
+        device.beam_rate = 0
+        move_to_step_position(
+            device=device,
+            position=1000,
+            position_index=1,
+            total_positions=2,
+            positions=[0, 1000],
+        )
+        self.assertEqual(device.motor, 1000)
+        self.assertEqual(mock_wait.call_args.kwargs["timeout"], 10.0)
+
     @patch("slac_measurements.utils.wait_until", return_value=False)
     def test_raises_if_position_not_reached(self, mock_wait):
         device = self._make_device(motor_rbv=0)
@@ -134,7 +198,7 @@ class MoveToStepPositionTest(TestCase):
 
         with self.assertRaises(RuntimeError) as ctx:
             move_to_step_position(
-                device,
+                device=device,
                 position=500,
                 position_index=1,
                 total_positions=2,
