@@ -2,7 +2,7 @@ import logging
 from abc import ABC, abstractmethod
 from datetime import datetime
 from pathlib import Path
-from typing import Literal
+from typing import ClassVar, Literal
 
 from typing_extensions import Self
 
@@ -51,6 +51,12 @@ class BaseWireMeasurementCollection(
     data: dict | None = None
     logger: logging.Logger | None = None
     metadata: MeasurementMetadata | None = None
+
+    # True if the scan sets wire speed from the buffer's recording rate (step);
+    # False if the motion IOC paces it for the full beam rate (OTF).
+    # Read only through _wire_rate() and _reserve_buffer() so buffer sizing
+    # and wire speed always agree.
+    _WIRE_FOLLOWS_BUFFER_RATE: ClassVar[bool] = False
 
     def measure(self) -> WireMeasurementCollectionResult:
         """
@@ -261,9 +267,32 @@ class BaseWireMeasurementCollection(
                 logger=self.logger,
                 pulses=self.beam_profile_device.scan_pulses,
                 beam_rate=self.beam_profile_device.beam_rate,
+                area=self.beam_profile_device.area,
+                wire_follows_buffer_rate=self._WIRE_FOLLOWS_BUFFER_RATE,
             )
 
         return self.buffer
+
+    def _effective_buffer_rate(self) -> float:
+        """Rate (Hz) at which the buffer records shots.
+
+        Lower than the beam rate when a BYKIK rate mask is applied.
+        """
+        return slac_measurements.wires.collection.buffer.effective_rate(
+            self.beam_profile_device.beam_rate,
+            slac_measurements.wires.collection.buffer.rate_limit_hz(self.buffer),
+        )
+
+    def _wire_rate(self) -> float:
+        """Rate (Hz) the wire speed is computed for.
+
+        Matches the rate ``reserve_buffer`` used to size the buffer: the
+        buffer's recording rate if ``_WIRE_FOLLOWS_BUFFER_RATE``, otherwise
+        the full beam rate.
+        """
+        if self._WIRE_FOLLOWS_BUFFER_RATE:
+            return self._effective_buffer_rate()
+        return self.beam_profile_device.beam_rate
 
     def _calculate_acquisition_timeout_s(self) -> float:
         """Return timeout above minimum expected buffer acquisition time."""
@@ -274,7 +303,7 @@ class BaseWireMeasurementCollection(
                 f"Invalid buffer point count for timeout calculation: {n_points}"
             )
 
-        min_expected_s = n_points / self.beam_profile_device.beam_rate
+        min_expected_s = n_points / self._effective_buffer_rate()
         return max(
             min_expected_s * _ACQUISITION_TIMEOUT_MARGIN,
             min_expected_s + _ACQUISITION_TIMEOUT_MIN_EXTRA_S,
