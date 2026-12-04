@@ -2,7 +2,7 @@ import logging
 from abc import ABC, abstractmethod
 from datetime import datetime
 from pathlib import Path
-from typing import Literal
+from typing import ClassVar, Literal
 
 from typing_extensions import Self
 
@@ -15,10 +15,7 @@ from slac_measurements.wires.collection.results import (
     MeasurementMetadata,
     WireMeasurementCollectionResult,
 )
-from slac_measurements.wires.detector_util import (
-    resolve_detectors,
-    split_detector_string,
-)
+from slac_measurements.wires.detector_util import resolve_detectors
 
 _LOG_DIR = Path("/u1/lcls/physics/data/wire_scan/logs")
 _LOGGER_NAME = "wire_scan_logger"
@@ -50,11 +47,16 @@ class BaseWireMeasurementCollection(
     buffer: Buffer | None = None
     devices: dict | None = None
     detectors: list | None = None
-    _detector_strings: list | None = None
     _resolved_default: str | None = None
     data: dict | None = None
     logger: logging.Logger | None = None
     metadata: MeasurementMetadata | None = None
+
+    # True if the scan sets wire speed from the buffer's recording rate (step);
+    # False if the motion IOC paces it for the full beam rate (OTF).
+    # Read only through _wire_rate() and _reserve_buffer() so buffer sizing
+    # and wire speed always agree.
+    _WIRE_FOLLOWS_BUFFER_RATE: ClassVar[bool] = False
 
     def measure(self) -> WireMeasurementCollectionResult:
         """
@@ -112,76 +114,51 @@ class BaseWireMeasurementCollection(
         )
 
     def _create_device_dictionary(self) -> dict:
-        """Create dictionary of required devices. Includes the wire device and detectors."""
+        """Create dictionary of required devices.
 
-        def _instantiate_device(name: str, area: str):
-            """Instantiate a single device by name and area."""
+        Includes the wire device, detectors, jitter-correction BPMs, and
+        charge toroids. Devices are created by MAD name with
+        ``slac_devices.reader.create_many_devices``. Names that are unknown or
+        whose device fails validation are skipped with a warning.
+        ``TMITLOSS`` is a computed pseudo-device and is always built from the
+        wire and buffer.
+        """
 
-            import slac_devices.reader
-            import slac_measurements.tmit_loss
+        import slac_devices.reader
+        import slac_measurements.tmit_loss
 
+        self.logger.info("Creating device dictionary...")
+
+        metadata = self.beam_profile_device.metadata
+        names = list(
+            dict.fromkeys(
+                [
+                    *self.detectors,
+                    *(metadata.jitter_bpms or []),
+                    *(metadata.charge_toroids or []),
+                ]
+            )
+        )
+        created = slac_devices.reader.create_many_devices(
+            [n for n in names if n != "TMITLOSS"]
+        )
+
+        devices = {self.beam_profile_device.name: self.beam_profile_device}
+        for name in names:
             if name == "TMITLOSS":
-                return slac_measurements.tmit_loss.TMITLoss(
+                devices[name] = slac_measurements.tmit_loss.TMITLoss(
                     buffer=self.buffer,
                     beam_profile_device=self.beam_profile_device,
                     beampath=self.beampath,
                 )
-
-            create_by_prefix = {
-                "LBLM": slac_devices.reader.create_lblm,
-                "PMT": slac_devices.reader.create_pmt,
-                "BPM": slac_devices.reader.create_bpm,
-                "IM": slac_devices.reader.create_toroid,
-            }
-
-            creator = next(
-                (
-                    f
-                    for prefix, f in create_by_prefix.items()
-                    if name.startswith(prefix)
-                ),
-                None,
-            )
-
-            if creator is None:
-                self.logger.warning("Unknown device type '%s'. Skipping.", name)
-                return None
-
-            device = creator(area=area, name=name)
-            if device is None:
-                self.logger.warning("Device creation for %s returned None.", name)
-
-            return device
-
-        self.logger.info("Creating device dictionary...")
-
-        devices = {self.beam_profile_device.name: self.beam_profile_device}
-
-        for ds in self._detector_strings:
-            name, area = split_detector_string(ds)
-            detector = _instantiate_device(name, area)
-            if detector is not None:
-                devices[name] = detector
-
-        # Add jitter correction BPMs if defined
-        jitter_bpm_names = self.beam_profile_device.metadata.jitter_bpms
-        if jitter_bpm_names:
-            area = self.beam_profile_device.area
-            for name in jitter_bpm_names:
-                bpm = _instantiate_device(name, area)
-                if bpm is not None:
-                    devices[name] = bpm
-
-        # Add charge toroid devices if defined
-        charge_toroid_names = self.beam_profile_device.metadata.charge_toroids
-        if charge_toroid_names:
-            area = self.beam_profile_device.area
-            for name in charge_toroid_names:
-                if name in devices:
-                    continue
-                device = _instantiate_device(name, area)
-                if device is not None:
-                    devices[name] = device
+            elif name in created:
+                devices[name] = created[name]
+            else:
+                self.logger.warning(
+                    "Could not create device '%s' (unknown name or failed "
+                    "validation). Skipping.",
+                    name,
+                )
 
         self.logger.info("Device dictionary built.")
         return devices
@@ -213,6 +190,7 @@ class BaseWireMeasurementCollection(
             timestamp=None,
             active_profiles=self.beam_profile_device.active_profiles(),
             install_angle=self.beam_profile_device.install_angle,
+            charge_toroids=self.beam_profile_device.metadata.charge_toroids,
             notes=None,
         )
 
@@ -289,9 +267,32 @@ class BaseWireMeasurementCollection(
                 logger=self.logger,
                 pulses=self.beam_profile_device.scan_pulses,
                 beam_rate=self.beam_profile_device.beam_rate,
+                area=self.beam_profile_device.area,
+                wire_follows_buffer_rate=self._WIRE_FOLLOWS_BUFFER_RATE,
             )
 
         return self.buffer
+
+    def _effective_buffer_rate(self) -> float:
+        """Rate (Hz) at which the buffer records shots.
+
+        Lower than the beam rate when a BYKIK rate mask is applied.
+        """
+        return slac_measurements.wires.collection.buffer.effective_rate(
+            self.beam_profile_device.beam_rate,
+            slac_measurements.wires.collection.buffer.rate_limit_hz(self.buffer),
+        )
+
+    def _wire_rate(self) -> float:
+        """Rate (Hz) the wire speed is computed for.
+
+        Matches the rate ``reserve_buffer`` used to size the buffer: the
+        buffer's recording rate if ``_WIRE_FOLLOWS_BUFFER_RATE``, otherwise
+        the full beam rate.
+        """
+        if self._WIRE_FOLLOWS_BUFFER_RATE:
+            return self._effective_buffer_rate()
+        return self.beam_profile_device.beam_rate
 
     def _calculate_acquisition_timeout_s(self) -> float:
         """Return timeout above minimum expected buffer acquisition time."""
@@ -302,7 +303,7 @@ class BaseWireMeasurementCollection(
                 f"Invalid buffer point count for timeout calculation: {n_points}"
             )
 
-        min_expected_s = n_points / self.beam_profile_device.beam_rate
+        min_expected_s = n_points / self._effective_buffer_rate()
         return max(
             min_expected_s * _ACQUISITION_TIMEOUT_MARGIN,
             min_expected_s + _ACQUISITION_TIMEOUT_MIN_EXTRA_S,
@@ -338,7 +339,6 @@ class BaseWireMeasurementCollection(
             self.beam_profile_device.metadata.default_detector,
             self.beampath,
         )
-        self._detector_strings = config.raw_strings
         self.detectors = config.names
         self._resolved_default = config.default
         return self

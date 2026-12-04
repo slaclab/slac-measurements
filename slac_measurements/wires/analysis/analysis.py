@@ -1,4 +1,6 @@
 import importlib
+import logging
+
 import numpy as np
 from pydantic import ConfigDict, PrivateAttr
 from scipy.ndimage import median_filter
@@ -7,6 +9,9 @@ import warnings
 from typing import Literal
 
 import slac_measurements.beam_profile
+from slac_measurements.wires.analysis.charge_normalization import (
+    compute_charge_normalization,
+)
 from slac_measurements.wires.analysis.coordinates import stage_to_beam, beam_to_stage
 from slac_measurements.wires.analysis.jitter_correction import compute_jitter
 from slac_measurements.wires.analysis.results import (
@@ -18,6 +23,8 @@ from slac_measurements.wires.analysis.results import (
 )
 
 FittingMethod = Literal["gaussian", "asymmetric_gaussian", "super_gaussian"]
+
+logger = logging.getLogger(__name__)
 
 
 class WireMeasurementAnalysis(slac_measurements.beam_profile.BeamProfileAnalysis):
@@ -36,11 +43,15 @@ class WireMeasurementAnalysis(slac_measurements.beam_profile.BeamProfileAnalysis
     fitting_method: FittingMethod = "gaussian"
     _jitter_x: np.ndarray | None = PrivateAttr(default=None)
     _jitter_y: np.ndarray | None = PrivateAttr(default=None)
+    _charge_factors: np.ndarray | None = PrivateAttr(default=None)
+    _charge_valid_mask: np.ndarray | None = PrivateAttr(default=None)
 
     def analyze(
         self,
         rms_detector: str | None = None,
         jitter_correction: bool = False,
+        charge_normalization: bool = False,
+        charge_toroid: str | None = None,
         physics_model: str = "BLEM",
     ) -> WireMeasurementAnalysisResult:
         """
@@ -54,6 +65,12 @@ class WireMeasurementAnalysis(slac_measurements.beam_profile.BeamProfileAnalysis
         jitter_correction : bool
             If True, compute orbit-fit jitter correction from BPM data
             and subtract per-profile in beam coordinates before fitting.
+        charge_normalization : bool
+            If True, normalize detector signals by per-pulse charge and
+            mask out low-charge pulses.
+        charge_toroid : str, optional
+            Toroid device name for charge normalization. If not specified,
+            defaults to the first available charge toroid from metadata.
         physics_model : str
             Model source for R-matrix retrieval. Default "BLEM".
 
@@ -76,6 +93,26 @@ class WireMeasurementAnalysis(slac_measurements.beam_profile.BeamProfileAnalysis
             )
         metadata.rms_detector = effective_detector
 
+        if charge_normalization:
+            try:
+                self._charge_factors, self._charge_valid_mask, charge_toroid = (
+                    compute_charge_normalization(
+                        self.collection_result, toroid=charge_toroid
+                    )
+                )
+            except ValueError:
+                logger.warning(
+                    "Charge normalization unavailable — continuing without it. "
+                    "Check that charge_toroids in the device metadata names a "
+                    "device present in the BSA buffer.",
+                    exc_info=True,
+                )
+                self._charge_factors = None
+                self._charge_valid_mask = None
+        else:
+            self._charge_factors = None
+            self._charge_valid_mask = None
+
         if jitter_correction:
             self._jitter_x, self._jitter_y = compute_jitter(
                 self.collection_result, beampath, physics_model
@@ -87,7 +124,9 @@ class WireMeasurementAnalysis(slac_measurements.beam_profile.BeamProfileAnalysis
         fit_result = self._fit_data_by_profile(
             profile_measurements=profile_measurements
         )
-        rms_sizes = self._get_rms_sizes(fit_result, detector=effective_detector)
+        rms_sizes, rms_sizes_err = self._get_rms_sizes(
+            fit_result, detector=effective_detector
+        )
 
         jitter_rms = None
         if jitter_correction and self._jitter_x is not None:
@@ -99,12 +138,15 @@ class WireMeasurementAnalysis(slac_measurements.beam_profile.BeamProfileAnalysis
         return WireMeasurementAnalysisResult(
             fit_result=fit_result,
             rms_sizes=rms_sizes,
+            rms_sizes_err=rms_sizes_err,
             collection_result=self.collection_result,
             metadata=metadata,
             profiles=profile_measurements,
             fitting_method=self.fitting_method,
             jitter_corrected=jitter_correction,
             jitter_rms=jitter_rms,
+            charge_normalized=charge_normalization,
+            charge_toroid=charge_toroid,
         )
 
     def _create_detector_measurement(
@@ -176,7 +218,9 @@ class WireMeasurementAnalysis(slac_measurements.beam_profile.BeamProfileAnalysis
 
             # Generate fit curve (in beam coordinates)
             # Build kwargs dynamically to handle different fit types
-            curve_params = {k: v for k, v in fp.items() if k != "error"}
+            curve_params = {
+                k: v for k, v in fp.items() if k != "error" and not k.endswith("_err")
+            }
             fit_curve = fitting_module.curve(x=peak_window[0], **curve_params)
 
             return DetectorFit(
@@ -186,6 +230,16 @@ class WireMeasurementAnalysis(slac_measurements.beam_profile.BeamProfileAnalysis
                 offset=fp["off"],
                 curve=fit_curve,
                 positions=peak_window[0],
+                sigma_err=fp.get("sigma_err", 0.0),
+                mean_err=float(
+                    beam_to_stage(
+                        fp.get("mean_err", 0.0),
+                        profile,
+                        self.collection_result.metadata.install_angle,
+                    )
+                ),
+                amplitude_err=fp.get("amp_err", 0.0),
+                offset_err=fp.get("off_err", 0.0),
             )
 
         def _peak_window(
@@ -221,7 +275,7 @@ class WireMeasurementAnalysis(slac_measurements.beam_profile.BeamProfileAnalysis
                 warnings.warn(msg, UserWarning, stacklevel=2)
                 i = np.argmax(y)
                 center = x[i]
-                rms = (x[-1] - x[0]) / 4  # Default quarter-range
+                rms = np.ptp(x) / 4
             else:
                 # Weighted centroid
                 weights = y_thresholded
@@ -233,15 +287,11 @@ class WireMeasurementAnalysis(slac_measurements.beam_profile.BeamProfileAnalysis
             left_bound = center - n_stds * rms
             right_bound = center + n_stds * rms
 
-            # Find indices
-            left = np.searchsorted(x, left_bound, side="left")
-            right = np.searchsorted(x, right_bound, side="right")
+            mask = (x >= left_bound) & (x <= right_bound)
+            if not mask.any():
+                mask = np.ones(len(x), dtype=bool)
 
-            # Clip to valid range
-            left = max(0, left)
-            right = min(len(y) - 1, right)
-
-            return x[left : right + 1], y[left : right + 1]
+            return x[mask], y[mask]
 
         profile_data = profile_measurements[profile]
         x_stage = profile_data.positions
@@ -396,33 +446,40 @@ class WireMeasurementAnalysis(slac_measurements.beam_profile.BeamProfileAnalysis
 
     def _get_rms_sizes(
         self, fit_result: dict, detector: str
-    ) -> tuple[float | None, float | None]:
+    ) -> tuple[
+        tuple[float | None, float | None],
+        tuple[float | None, float | None],
+    ]:
         """
-        Extract x/y RMS sizes from fit results.
+        Extract x/y RMS sizes and their uncertainties from fit results.
 
         Parameters:
             fit_result (dict): Fit results from fit_data_by_profile().
             detector (str): Resolved detector name.
 
         Returns:
-            tuple[float | None, float | None]: (x_rms, y_rms) in meters,
-            or (None, None) if x/y are unavailable.
+            Tuple of (rms_sizes, rms_sizes_err) where each is
+            (x_value, y_value).  Values are None when x/y are unavailable.
         """
 
         x_rms = None
         y_rms = None
+        x_rms_err = None
+        y_rms_err = None
 
         if "x" in fit_result:
             detectors_x = fit_result["x"].detectors
             if detector in detectors_x:
                 x_rms = detectors_x[detector].sigma
+                x_rms_err = detectors_x[detector].sigma_err
 
         if "y" in fit_result:
             detectors_y = fit_result["y"].detectors
             if detector in detectors_y:
                 y_rms = detectors_y[detector].sigma
+                y_rms_err = detectors_y[detector].sigma_err
 
-        return (x_rms, y_rms)
+        return (x_rms, y_rms), (x_rms_err, y_rms_err)
 
     def _organize_data_by_profile(
         self, profile_indices: dict[str, np.ndarray]
@@ -450,6 +507,18 @@ class WireMeasurementAnalysis(slac_measurements.beam_profile.BeamProfileAnalysis
             self.collection_result.metadata.wire_name,
         ]
         for profile, index in profile_indices.items():
+            if self._charge_valid_mask is not None:
+                valid = self._charge_valid_mask[index]
+                index = index[valid]
+                if len(index) == 0:
+                    warnings.warn(
+                        f"All pulses in profile '{profile}' had insufficient "
+                        f"charge — skipping profile.",
+                        UserWarning,
+                        stacklevel=2,
+                    )
+                    continue
+
             detectors = {}
             positions = None
             for d_n in devices:
@@ -460,6 +529,9 @@ class WireMeasurementAnalysis(slac_measurements.beam_profile.BeamProfileAnalysis
                 if d_n == self.collection_result.metadata.wire_name:
                     positions = data_slice
                 else:
+                    # Apply charge normalization factors to detector signals
+                    if self._charge_factors is not None:
+                        data_slice = data_slice * self._charge_factors[index]
                     detectors[d_n] = self._create_detector_measurement(d_n, data_slice)
 
             profile_measurements[profile] = _create_profile_measurement(

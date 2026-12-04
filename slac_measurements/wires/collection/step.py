@@ -1,6 +1,7 @@
 """Step-scan wire collection: buffered data acquisition with discrete motion."""
 
 import time
+from typing import ClassVar
 
 from slac_measurements.wires.collection.base import BaseWireMeasurementCollection
 from slac_measurements.wires.motion.step import (
@@ -13,6 +14,9 @@ from slac_measurements.wires.motion.step import (
 
 class StepWireMeasurementCollection(BaseWireMeasurementCollection):
     """Collect wire scan data using discrete step motion."""
+
+    # Step speed is computed from the buffer's recording rate.
+    _WIRE_FOLLOWS_BUFFER_RATE: ClassVar[bool] = True
 
     def _run_collection_scan(self) -> None:
         """Run a step scan: init wire, start buffer, move positions, retract, wait."""
@@ -27,14 +31,16 @@ class StepWireMeasurementCollection(BaseWireMeasurementCollection):
 
         positions = get_step_positions(self.beam_profile_device)
         total_positions = len(positions)
+        wire_rate = self._wire_rate()
         for index, position in enumerate(positions):
             move_to_step_position(
-                self.beam_profile_device,
-                self.logger,
+                device=self.beam_profile_device,
+                logger=self.logger,
                 position=position,
                 position_index=index,
                 total_positions=total_positions,
                 positions=positions,
+                record_rate=wire_rate,
             )
 
         self.logger.info("Retracting wire...")
