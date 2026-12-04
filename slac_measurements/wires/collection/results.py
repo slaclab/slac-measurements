@@ -54,7 +54,11 @@ class WireMeasurementCollectionResult(BeamProfileCollectionResult):
 
     @property
     def device_names(self) -> list[str]:
-        """Names of all devices with collected data, in collection order."""
+        """Names of all devices with collected data.
+
+        Order is not guaranteed: it follows ``raw_data`` insertion order in
+        memory, but is not preserved through HDF5 save/load.
+        """
         return list(self.raw_data.keys())
 
     def get_device_data(self, device_name: str) -> np.ndarray | dict[str, np.ndarray]:
@@ -88,11 +92,14 @@ class WireMeasurementCollectionResult(BeamProfileCollectionResult):
 
     @property
     def effective_detector(self) -> str | None:
-        """Detector used for RMS analysis.
+        """Detector selected for RMS analysis.
 
-        The explicit ``rms_detector`` override if set, otherwise
-        ``default_detector``. Matches the resolution rule in
-        ``WireMeasurementAnalysis``.
+        ``metadata.rms_detector`` if set, otherwise ``default_detector``.
+        ``WireMeasurementAnalysis.analyze()`` writes the detector it used
+        into ``metadata.rms_detector``, so after analysis this names the
+        detector last analyzed. Note that ``analyze()`` itself resolves from
+        its ``rms_detector`` argument (else ``default_detector``) and does
+        not read a previously stored ``metadata.rms_detector``.
         """
         if self.metadata.rms_detector is not None:
             return self.metadata.rms_detector

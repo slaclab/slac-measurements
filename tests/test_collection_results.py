@@ -58,9 +58,9 @@ def _make(raw_data=None, **meta_overrides):
 
 
 class DeviceAccessTest(TestCase):
-    def test_device_names_preserve_collection_order(self):
+    def test_device_names_match_raw_data_keys(self):
         result = _make()
-        self.assertEqual(result.device_names, list(_raw_data().keys()))
+        self.assertCountEqual(result.device_names, _raw_data().keys())
 
     def test_get_device_data_returns_same_object(self):
         result = _make()
@@ -224,7 +224,24 @@ class H5RoundTripTest(TestCase):
         self.assertEqual(loaded.metadata.jitter_bpms, [BPM_B])
         self.assertEqual(list(loaded.jitter_bpm_data), [BPM_B])
         self.assertEqual(loaded.charge_toroid, original.charge_toroid)
-        self.assertEqual(sorted(loaded.device_names), sorted(original.device_names))
+        # Order is not preserved through HDF5; compare membership only.
+        self.assertCountEqual(loaded.device_names, original.device_names)
+
+    def _round_trip(self, result):
+        result.save_to_h5(self.path)
+        return load_from_h5(self.path)
+
+    def test_empty_jitter_bpms_survives_round_trip(self):
+        # [] must not reload as None, or jitter_bpm_data would fall back
+        # to all BPMs.
+        loaded = self._round_trip(_make(jitter_bpms=[]))
+        self.assertEqual(loaded.metadata.jitter_bpms, [])
+        self.assertEqual(loaded.jitter_bpm_data, {})
+
+    def test_none_jitter_bpms_survives_round_trip(self):
+        loaded = self._round_trip(_make(jitter_bpms=None))
+        self.assertIsNone(loaded.metadata.jitter_bpms)
+        self.assertEqual(list(loaded.jitter_bpm_data), [BPM_A, BPM_B])
 
     def test_accessors_not_serialized(self):
         dumped = _make().model_dump()
