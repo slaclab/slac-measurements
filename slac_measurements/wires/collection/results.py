@@ -1,5 +1,5 @@
 from datetime import datetime
-from typing import Any
+from typing import Any, cast
 
 import h5py
 import numpy as np
@@ -38,11 +38,41 @@ class WireMeasurementCollectionResult(BeamProfileCollectionResult):
     Inherited Attributes:
         raw_data (dict): Dictionary of device data as np.ndarrays.
                          Keys are device names.
+
+    Accessors (read-only views over ``raw_data`` and ``metadata``):
+        wire_name, wire_positions, device_names, get_device_data,
+        effective_detector, detector_names, detector_data,
+        bpm_data, charge_toroid.
     """
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
     raw_data: dict[str, Any]
     metadata: MeasurementMetadata
+
+    # -- Devices -------------------------------------------------------------
+
+    @property
+    def device_names(self) -> list[str]:
+        """Names of all devices with collected data, in collection order."""
+        return list(self.raw_data.keys())
+
+    def get_device_data(self, device_name: str) -> np.ndarray | dict[str, np.ndarray]:
+        """Return collected data for *device_name*.
+
+        Raises
+        ------
+        KeyError
+            If the device has no data; the message lists available devices.
+        """
+        try:
+            return self.raw_data[device_name]
+        except KeyError:
+            raise KeyError(
+                f"No data for device '{device_name}'. "
+                f"Available devices: {self.device_names}"
+            ) from None
+
+    # -- Wire ----------------------------------------------------------------
 
     @property
     def wire_name(self) -> str:
@@ -50,26 +80,59 @@ class WireMeasurementCollectionResult(BeamProfileCollectionResult):
 
     @property
     def wire_positions(self) -> np.ndarray:
-        return self.raw_data[self.metadata.wire_name]
+        """Wire position readback array (stage coordinates)."""
+        return cast(np.ndarray, self.get_device_data(self.metadata.wire_name))
+
+    # -- Detectors -----------------------------------------------------------
 
     @property
     def effective_detector(self) -> str | None:
-        return self.metadata.rms_detector or self.metadata.default_detector
+        """Detector used for RMS analysis.
 
-    def get_device_data(self, device_name: str) -> np.ndarray | dict[str, np.ndarray]:
-        return self.raw_data[device_name]
+        The explicit ``rms_detector`` override if set, otherwise
+        ``default_detector``. Matches the resolution rule in
+        ``WireMeasurementAnalysis``.
+        """
+        if self.metadata.rms_detector is not None:
+            return self.metadata.rms_detector
+        return self.metadata.default_detector
+
+    @property
+    def detector_names(self) -> list[str]:
+        """Detectors configured for this measurement (may lack data)."""
+        return list(self.metadata.detectors or [])
+
+    @property
+    def detector_data(self) -> dict[str, np.ndarray]:
+        """Data for configured detectors that are present in ``raw_data``,
+        in ``metadata.detectors`` order."""
+        return {d: self.raw_data[d] for d in self.detector_names if d in self.raw_data}
+
+    # -- BPMs / charge -------------------------------------------------------
 
     @property
     def bpm_data(self) -> dict[str, dict[str, np.ndarray]]:
+        """BPM entries (MAD name starts with ``BPM``), sorted by name.
+
+        Classification is by name, matching the collector's buffer
+        dispatch, so non-BPM devices that happen to return dicts are
+        excluded. Each value holds ``x`` and ``y`` buffers, plus ``tmit``
+        if the BPM was also collected as a charge toroid.
+        """
         return {
             k: v
             for k, v in sorted(self.raw_data.items())
-            if isinstance(v, dict) and "x" in v and "y" in v
+            if k.startswith("BPM") and isinstance(v, dict)
         }
 
     @property
-    def device_names(self) -> list[str]:
-        return list(self.raw_data.keys())
+    def charge_toroid(self) -> str | None:
+        """First entry of ``metadata.charge_toroids`` that has data,
+        or ``None`` if none were configured or collected."""
+        for name in self.metadata.charge_toroids or []:
+            if name in self.raw_data:
+                return name
+        return None
 
     def __repr__(self) -> str:
         """Return a string representation of the WireMeasurementCollectionResult."""
