@@ -158,6 +158,32 @@ class BpmDataTest(TestCase):
         self.assertEqual(_make(raw_data=raw).bpm_data, {})
 
 
+class JitterBpmDataTest(TestCase):
+    def test_returns_only_configured_jitter_bpms(self):
+        result = _make(jitter_bpms=[BPM_B])
+        self.assertEqual(list(result.jitter_bpm_data), [BPM_B])
+
+    def test_excludes_charge_toroid_only_bpm(self):
+        result = _make(jitter_bpms=[BPM_B], charge_toroids=[BPM_A])
+        self.assertNotIn(BPM_A, result.jitter_bpm_data)
+        self.assertIn(BPM_A, result.bpm_data)
+
+    def test_sorted_regardless_of_config_order(self):
+        result = _make(jitter_bpms=[BPM_B, BPM_A])
+        self.assertEqual(list(result.jitter_bpm_data), [BPM_A, BPM_B])
+
+    def test_skips_configured_bpm_without_data(self):
+        result = _make(jitter_bpms=[BPM_B, "BPMMISSING"])
+        self.assertEqual(list(result.jitter_bpm_data), [BPM_B])
+
+    def test_empty_list_means_no_jitter_bpms(self):
+        self.assertEqual(_make(jitter_bpms=[]).jitter_bpm_data, {})
+
+    def test_legacy_none_falls_back_to_all_bpms(self):
+        result = _make(jitter_bpms=None)
+        self.assertEqual(list(result.jitter_bpm_data), [BPM_A, BPM_B])
+
+
 class ChargeToroidTest(TestCase):
     def test_returns_configured_toroid_with_data(self):
         self.assertEqual(_make().charge_toroid, TORO)
@@ -185,7 +211,7 @@ class H5RoundTripTest(TestCase):
         self.tmpdir.cleanup()
 
     def test_accessors_survive_round_trip(self):
-        original = _make(rms_detector=PMT2)
+        original = _make(rms_detector=PMT2, jitter_bpms=[BPM_B])
         original.save_to_h5(self.path)
         loaded = load_from_h5(self.path)
 
@@ -195,6 +221,8 @@ class H5RoundTripTest(TestCase):
         self.assertEqual(loaded.detector_names, original.detector_names)
         self.assertEqual(list(loaded.detector_data), list(original.detector_data))
         self.assertEqual(list(loaded.bpm_data), list(original.bpm_data))
+        self.assertEqual(loaded.metadata.jitter_bpms, [BPM_B])
+        self.assertEqual(list(loaded.jitter_bpm_data), [BPM_B])
         self.assertEqual(loaded.charge_toroid, original.charge_toroid)
         self.assertEqual(sorted(loaded.device_names), sorted(original.device_names))
 
@@ -207,7 +235,46 @@ class H5RoundTripTest(TestCase):
             "detector_names",
             "detector_data",
             "bpm_data",
+            "jitter_bpm_data",
             "charge_toroid",
             "device_names",
         ):
             self.assertNotIn(name, dumped)
+
+
+class CollectorRecordsJitterBpmsTest(TestCase):
+    """_create_metadata must persist the wire's jitter_bpms."""
+
+    def _collection(self, jitter_bpms):
+        from unittest.mock import MagicMock
+
+        from slac_measurements.wires.collection.step import (
+            StepWireMeasurementCollection,
+        )
+
+        wire = MagicMock()
+        wire.name = WIRE
+        wire.area = "DIAG0"
+        wire.x_range, wire.y_range, wire.u_range = (0, 1), (0, 1), (0, 1)
+        wire.active_profiles.return_value = ["x"]
+        wire.install_angle = 45.0
+        wire.metadata.charge_toroids = [TORO]
+        wire.metadata.jitter_bpms = jitter_bpms
+        buffer = MagicMock()
+        buffer.number = 7
+        return StepWireMeasurementCollection.model_construct(
+            beam_profile_device=wire,
+            beampath="SC_DIAG0",
+            detectors=[PMT1],
+            logger=MagicMock(),
+            buffer=buffer,
+            _resolved_default=PMT1,
+        )
+
+    def test_records_configured_jitter_bpms(self):
+        meta = self._collection([BPM_A, BPM_B])._create_metadata()
+        self.assertEqual(meta.jitter_bpms, [BPM_A, BPM_B])
+
+    def test_unconfigured_jitter_bpms_recorded_as_empty_list(self):
+        meta = self._collection(None)._create_metadata()
+        self.assertEqual(meta.jitter_bpms, [])

@@ -22,6 +22,7 @@ class MeasurementMetadata(BaseModel):
     active_profiles: list[str]
     install_angle: float
     charge_toroids: list[str] | None = None
+    jitter_bpms: list[str] | None = None
     notes: str | None = None
 
 
@@ -42,7 +43,7 @@ class WireMeasurementCollectionResult(BeamProfileCollectionResult):
     Accessors (read-only views over ``raw_data`` and ``metadata``):
         wire_name, wire_positions, device_names, get_device_data,
         effective_detector, detector_names, detector_data,
-        bpm_data, charge_toroid.
+        bpm_data, jitter_bpm_data, charge_toroid.
     """
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
@@ -124,6 +125,20 @@ class WireMeasurementCollectionResult(BeamProfileCollectionResult):
             for k, v in sorted(self.raw_data.items())
             if k.startswith("BPM") and isinstance(v, dict)
         }
+
+    @property
+    def jitter_bpm_data(self) -> dict[str, dict[str, np.ndarray]]:
+        """BPM entries configured for jitter correction, sorted by name.
+
+        Files saved before ``jitter_bpms`` was recorded have
+        ``metadata.jitter_bpms is None``; for those, all BPMs are returned
+        (the pre-existing jitter-correction behavior). Collections always
+        record a list, so ``[]`` means no jitter BPMs were configured.
+        """
+        if self.metadata.jitter_bpms is None:
+            return self.bpm_data
+        configured = set(self.metadata.jitter_bpms)
+        return {k: v for k, v in self.bpm_data.items() if k in configured}
 
     @property
     def charge_toroid(self) -> str | None:
