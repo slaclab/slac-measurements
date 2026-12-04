@@ -43,7 +43,7 @@ class WireMeasurementCollectionResult(BeamProfileCollectionResult):
     Accessors (read-only views over ``raw_data`` and ``metadata``):
         wire_name, wire_positions, device_names, get_device_data,
         effective_detector, detector_names, detector_data,
-        bpm_data, jitter_bpm_data, charge_toroid.
+        bpm_data, jitter_bpms, jitter_bpm_data, charge_toroid, charge_toroid_data.
     """
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
@@ -134,6 +134,16 @@ class WireMeasurementCollectionResult(BeamProfileCollectionResult):
         }
 
     @property
+    def jitter_bpms(self) -> list[str]:
+        """Names of the jitter BPMs that have data, sorted.
+
+        Same set as :attr:`jitter_bpm_data` (including the legacy
+        fallback to all BPMs). Unlike ``metadata.jitter_bpms``, which is
+        the configured list, configured BPMs without data are excluded.
+        """
+        return list(self.jitter_bpm_data)
+
+    @property
     def jitter_bpm_data(self) -> dict[str, dict[str, np.ndarray]]:
         """BPM entries configured for jitter correction, sorted by name.
 
@@ -155,6 +165,31 @@ class WireMeasurementCollectionResult(BeamProfileCollectionResult):
             if name in self.raw_data:
                 return name
         return None
+
+    @property
+    def charge_toroid_data(self) -> np.ndarray | None:
+        """Per-pulse charge (TMIT) from :attr:`charge_toroid`, or ``None``.
+
+        Handles both toroid formats: IM-type devices store a 1D array;
+        BPM-type devices store a dict whose ``tmit`` entry is used.
+
+        Raises
+        ------
+        ValueError
+            If the toroid is a BPM whose entry has no ``tmit`` buffer.
+        """
+        name = self.charge_toroid
+        if name is None:
+            return None
+        data = self.raw_data[name]
+        if isinstance(data, dict):
+            if "tmit" not in data:
+                raise ValueError(
+                    f"BPM-type charge toroid '{name}' has no 'tmit' buffer. "
+                    f"Available keys: {list(data.keys())}"
+                )
+            return np.asarray(data["tmit"])
+        return np.asarray(data)
 
     def __repr__(self) -> str:
         """Return a string representation of the WireMeasurementCollectionResult."""

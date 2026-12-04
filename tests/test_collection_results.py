@@ -179,6 +179,16 @@ class JitterBpmDataTest(TestCase):
     def test_empty_list_means_no_jitter_bpms(self):
         self.assertEqual(_make(jitter_bpms=[]).jitter_bpm_data, {})
 
+    def test_jitter_bpms_names_only_bpms_with_data(self):
+        result = _make(jitter_bpms=[BPM_B, "BPMMISSING", BPM_A])
+        self.assertEqual(result.jitter_bpms, [BPM_A, BPM_B])
+        self.assertEqual(result.metadata.jitter_bpms, [BPM_B, "BPMMISSING", BPM_A])
+
+    def test_jitter_bpms_matches_jitter_bpm_data_keys(self):
+        for cfg in ([BPM_B], [], None):
+            result = _make(jitter_bpms=cfg)
+            self.assertEqual(result.jitter_bpms, list(result.jitter_bpm_data))
+
     def test_legacy_none_falls_back_to_all_bpms(self):
         result = _make(jitter_bpms=None)
         self.assertEqual(list(result.jitter_bpm_data), [BPM_A, BPM_B])
@@ -197,6 +207,28 @@ class ChargeToroidTest(TestCase):
 
     def test_none_when_no_configured_toroid_has_data(self):
         self.assertIsNone(_make(charge_toroids=["MISSING"]).charge_toroid)
+
+
+class ChargeToroidDataTest(TestCase):
+    def test_im_toroid_returns_array(self):
+        np.testing.assert_array_equal(_make().charge_toroid_data, np.full(4, 2e9))
+
+    def test_bpm_toroid_returns_tmit(self):
+        result = _make(charge_toroids=[BPM_A])
+        np.testing.assert_array_equal(result.charge_toroid_data, np.full(4, 1e9))
+
+    def test_follows_charge_toroid_resolution(self):
+        result = _make(charge_toroids=["MISSING", BPM_A, TORO])
+        np.testing.assert_array_equal(result.charge_toroid_data, np.full(4, 1e9))
+
+    def test_none_when_no_toroid(self):
+        self.assertIsNone(_make(charge_toroids=None).charge_toroid_data)
+        self.assertIsNone(_make(charge_toroids=["MISSING"]).charge_toroid_data)
+
+    def test_bpm_toroid_without_tmit_raises(self):
+        with self.assertRaises(ValueError) as ctx:
+            _ = _make(charge_toroids=[BPM_B]).charge_toroid_data
+        self.assertIn("tmit", str(ctx.exception))
 
 
 class H5RoundTripTest(TestCase):
@@ -223,7 +255,11 @@ class H5RoundTripTest(TestCase):
         self.assertEqual(list(loaded.bpm_data), list(original.bpm_data))
         self.assertEqual(loaded.metadata.jitter_bpms, [BPM_B])
         self.assertEqual(list(loaded.jitter_bpm_data), [BPM_B])
+        self.assertEqual(loaded.jitter_bpms, [BPM_B])
         self.assertEqual(loaded.charge_toroid, original.charge_toroid)
+        np.testing.assert_array_equal(
+            loaded.charge_toroid_data, original.charge_toroid_data
+        )
         # Order is not preserved through HDF5; compare membership only.
         self.assertCountEqual(loaded.device_names, original.device_names)
 
@@ -254,6 +290,7 @@ class H5RoundTripTest(TestCase):
             "bpm_data",
             "jitter_bpm_data",
             "charge_toroid",
+            "charge_toroid_data",
             "device_names",
         ):
             self.assertNotIn(name, dumped)
