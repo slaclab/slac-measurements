@@ -1,9 +1,8 @@
-from typing import Optional, Tuple, Callable
+from typing import Literal, Optional, Tuple, Callable
 
-import scipy
 import numpy as np
+import scipy
 from pydantic import ConfigDict
-from scipy.ndimage import median_filter
 from skimage.measure import block_reduce
 from skimage.filters import threshold_triangle
 import slac_measurements
@@ -21,8 +20,10 @@ class ImageProcessor(slac_measurements.BaseModel):
         Size of the pooling window. If None, no pooling is applied.
     median_filter_size : int, optional
         Size of the median filter. If None, no median filter is applied.
-    threshold : float, optional
-        Threshold to apply before filtering. If None, calculated via triangle method.
+    threshold : float, "mean_image" or "all_images", optional
+        Threshold subtracted from the images after median filtering. A number is
+        used as is. "mean_image" (or None) uses the triangle method on the mean
+        image; "all_images" uses it on the positive pixel values of all images together.
     threshold_multiplier : float, optional
         Multiplier for the threshold value. Default is 1.0.
     n_stds : int, optional
@@ -31,6 +32,9 @@ class ImageProcessor(slac_measurements.BaseModel):
         If True, center images using the image fitter. Default is False.
     crop : bool, optional
         If True, crop images using fitted centroid and RMS size. Default is False.
+    min_blob_size : int, optional
+        Remove connected regions with fewer pixels than this after thresholding.
+        If None, nothing is removed.
     ------------------------
     Methods:
     subtract_background: takes a raw image and does pixel intensity subtraction
@@ -41,11 +45,12 @@ class ImageProcessor(slac_measurements.BaseModel):
     background_image: Optional[np.ndarray] = None
     pool_size: Optional[int] = None
     median_filter_size: Optional[int] = None
-    threshold: Optional[float] = None
+    threshold: float | Literal["mean_image", "all_images"] | None = None
     threshold_multiplier: float = 1.0
     n_stds: int = 8
     center: bool = False
     crop: bool = False
+    min_blob_size: Optional[int] = None
 
     def subtract_background(self, raw_image: np.ndarray) -> np.ndarray:
         """Subtract background pixel intensity from a raw image"""
@@ -88,6 +93,7 @@ class ImageProcessor(slac_measurements.BaseModel):
             n_stds=self.n_stds,
             center=self.center,
             crop=self.crop,
+            min_blob_size=self.min_blob_size,
         )
         if return_offsets:
             return processed_images, offsets
@@ -224,6 +230,7 @@ def calc_crop_ranges(
     n_stds: int = 8,
     image_fitter=compute_blob_stats,
     filter_size: int = 5,
+    symmetric: bool = False,
 ) -> np.ndarray:
     """
     Calculate crop ranges for a batch of images based on the centroid and RMS size of the mean image.
@@ -236,12 +243,16 @@ def calc_crop_ranges(
         Number of standard deviations (RMS size) to include in the crop range. Default is 8.
     image_fitter : Callable, optional
         Function to compute centroid and RMS size from an image. Default is compute_blob_stats.
+    symmetric : bool, optional
+        If True, shrink both sides equally when the range would extend past the image,
+        so the centroid pixel stays in the middle of the crop. Use for centered images.
+        If False, only the side past the image is clipped. Default is False.
 
     Returns
     -------
     np.ndarray
         Array of shape (2, 2) containing crop ranges for each axis:
-        [[start_x, end_x], [start_y, end_y]].
+        [[start_x, end_x], [start_y, end_y]], with the end excluded as in Python slices.
     """
 
     batch_shape = images.shape[:-2]
@@ -251,7 +262,7 @@ def calc_crop_ranges(
     total_image = np.mean(test_images, axis=batch_dims)
 
     # apply a strong median filter to remove noise
-    total_image = median_filter(total_image, size=filter_size)
+    total_image = scipy.ndimage.median_filter(total_image, size=filter_size)
 
     # apply a threshold to remove background noise
     threshold = threshold_triangle(total_image)
@@ -260,12 +271,18 @@ def calc_crop_ranges(
 
     stats = image_fitter(total_image)
     centroid = np.array([stats["x_center"], stats["y_center"]])
+    centroid = np.rint(centroid).astype(int)
     rms_size = np.array([stats["x_rms"], stats["y_rms"]])
+    delta = np.rint(n_stds * rms_size).astype(int)
+    if symmetric:
+        delta = np.minimum(
+            delta, np.minimum(centroid, np.array(images.shape[-2:]) - 1 - centroid)
+        )
 
     crop_ranges = np.array(
         [
-            (centroid - n_stds * rms_size).astype("int"),
-            (centroid + n_stds * rms_size).astype("int"),
+            centroid - delta,
+            centroid + delta + 1,  # end is excluded in slices
         ]
     )
     crop_ranges = crop_ranges.T
@@ -286,7 +303,8 @@ def crop_images(
         A batch of images to be cropped. The shape should be (..., x size, y size).
     crop_ranges : np.ndarray
         An array specifying the crop ranges for x,y. Should be of shape (2, 2),
-        where crop_ranges[0] is [start_x, end_x] and crop_ranges[1] is [start_y, end_y].
+        where crop_ranges[0] is [start_x, end_x] and crop_ranges[1] is [start_y, end_y],
+        with the end excluded as in Python slices.
 
     Returns
     -------
@@ -330,18 +348,46 @@ def pool_images(images: np.ndarray, pool_size) -> np.ndarray:
     return pooled_images
 
 
+def all_images_triangle_threshold(images: np.ndarray) -> float:
+    """Triangle threshold from the positive pixel values of all images together."""
+    # remove counts of zero intensity due to clipping pile up
+    values = images[images > 0]
+    if values.size == 0:
+        return 0.0
+    # one histogram bin per possible pixel value (values sit on a grid set by the
+    # background averaging), capped in case the values are nearly continuous
+    grid = np.unique(np.round(values, 6))
+    if grid.size < 2:  # all pixels have the same value, so there's no histogram to fit
+        return float(grid[0])
+    step = np.diff(grid).min()
+    nbins = min(int(round((grid[-1] - grid[0]) / step)) + 1, 4096)
+    return threshold_triangle(values, nbins=nbins)
+
+
+def remove_small_blobs(image: np.ndarray, min_size: int = 50) -> np.ndarray:
+    """Zero out connected regions of nonzero pixels smaller than min_size pixels in a 2D image."""
+    labels, n = scipy.ndimage.label(image > 0)
+    if n == 0:
+        return image
+    sizes = np.bincount(labels.ravel())
+    keep = sizes >= min_size
+    keep[0] = False  # background
+    return np.where(keep[labels], image, 0)
+
+
 def process_images(
     images: np.ndarray,
     image_fitter: Callable = compute_blob_stats,
     pool_size: Optional[int] = None,
     median_filter_size: Optional[int] = None,
-    threshold: Optional[float] = None,
+    threshold: float | Literal["mean_image", "all_images"] | None = None,
     threshold_multiplier: float = 1.0,
     n_stds: int = 8,
     center: bool = False,
     crop: bool = False,
     image_centroids: Optional[np.ndarray] = None,
     crop_ranges: Optional[np.ndarray] = None,
+    min_blob_size: Optional[int] = None,
 ) -> Tuple[np.ndarray, Tuple[np.ndarray, np.ndarray]]:
     """
     Process a batch of images for use in projection fitting.
@@ -349,6 +395,7 @@ def process_images(
     Applies a series of processing steps to a batch of images:
     - Median filtering (optional)
     - Thresholding (using a provided value or the triangle method)
+    - Small blob removal (optional)
     - Centering (optional, using an image fitter function)
     - Cropping (optional, based on fitted centroid and RMS size)
 
@@ -362,8 +409,10 @@ def process_images(
         Size of the pooling window. If None, no pooling is applied.
     median_filter_size : int, optional
         Size of the median filter. If None, no median filter is applied.
-    threshold : float, optional
-        Threshold to apply before filtering. If None, calculated via triangle method.
+    threshold : float, "mean_image" or "all_images", optional
+        Threshold subtracted from the images after median filtering. A number is
+        used as is. "mean_image" (or None) uses the triangle method on the mean
+        image; "all_images" uses it on the positive pixel values of all images together.
     threshold_multiplier : float, optional
         Multiplier for the threshold value. Default is 1.0.
     n_stds : int, optional
@@ -376,6 +425,9 @@ def process_images(
         Precomputed centroids for centering, in (x, y) order. If None, computed internally.
     crop_ranges : np.ndarray, optional
         Precomputed crop ranges, [[start_x, end_x], [start_y, end_y]]. If None, computed internally.
+    min_blob_size : int, optional
+        Remove connected regions with fewer pixels than this after thresholding.
+        If None, nothing is removed.
 
     Returns
     -------
@@ -383,7 +435,8 @@ def process_images(
         Processed images
     np.ndarray
         Offsets in (x, y) order. Adding them to a position in the processed image
-        gives the position in the original image.
+        gives the position in the original image. Both are in processed pixels,
+        i.e. pooled pixels if pool_size is set.
     """
 
     batch_shape = images.shape[:-2]
@@ -391,7 +444,7 @@ def process_images(
 
     # median filter
     if median_filter_size is not None:
-        images = median_filter(
+        images = scipy.ndimage.median_filter(
             images,
             size=median_filter_size,
             axes=[-2, -1],
@@ -399,9 +452,24 @@ def process_images(
 
     # apply threshold if provided -- otherwise calculate threshold using triangle method
     if threshold is None:
-        avg_image = np.mean(images, axis=batch_dims)
-        threshold = threshold_triangle(avg_image)
+        threshold = "mean_image"
+    if isinstance(threshold, str):
+        if threshold == "mean_image":
+            threshold = threshold_triangle(np.mean(images, axis=batch_dims))
+        elif threshold == "all_images":
+            threshold = all_images_triangle_threshold(images)
+        else:
+            raise ValueError(
+                f"Unknown threshold {threshold!r}; use a number, 'mean_image' or 'all_images'"
+            )
     images = np.clip(images - threshold_multiplier * threshold, 0, None)
+
+    # remove small blobs
+    if min_blob_size is not None:
+        flat_images = images.reshape(-1, *images.shape[-2:])
+        images = np.array(
+            [remove_small_blobs(image, min_blob_size) for image in flat_images]
+        ).reshape(images.shape)
 
     # center the images
     centered = False
@@ -428,6 +496,7 @@ def process_images(
                     centered_images,
                     n_stds=n_stds,
                     image_fitter=image_fitter,
+                    symmetric=centered,
                 )
 
             cropped_images = crop_images(
@@ -461,5 +530,9 @@ def process_images(
         offsets += image_centroids - image_center(images)
     if cropped:
         offsets += np.clip(crop_ranges[:, 0], 0, None)
+    if pool_size is not None:
+        # convert to pooled pixels: pooled pixel k is centered on original pixel
+        # k * pool_size + (pool_size - 1) / 2
+        offsets = (offsets + (pool_size - 1) / 2) / pool_size
 
     return pooled_images, offsets
