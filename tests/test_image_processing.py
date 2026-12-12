@@ -138,3 +138,14 @@ def test_process_accepts_list():
     images = [make_image(), make_image()]  # screen_profile passes a list
     processed = ImageProcessor().process(images)
     assert processed.shape == (2, NX, NY)
+
+
+def test_n_stds_per_axis():
+    def crop_shape(n_stds):
+        processed, _ = process_images(
+            make_image(), threshold=0, center=True, crop=True, n_stds=n_stds
+        )
+        return processed.shape
+
+    assert crop_shape((4, 8)) == (crop_shape(4)[0], crop_shape(8)[1])
+    assert ImageProcessor(n_stds=(4, 8)).n_stds == (4, 8)

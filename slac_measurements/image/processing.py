@@ -26,8 +26,9 @@ class ImageProcessor(slac_measurements.BaseModel):
         image; "all_images" uses it on the positive pixel values of all images together.
     threshold_multiplier : float, optional
         Multiplier for the threshold value. Default is 1.0.
-    n_stds : int, optional
-        Number of standard deviations for cropping. Default is 8.
+    n_stds : float or tuple of float, optional
+        Number of standard deviations for cropping, either one value or (x, y).
+        Default is 8.
     center : bool, optional
         If True, center images using the image fitter. Default is False.
     crop : bool, optional
@@ -47,7 +48,7 @@ class ImageProcessor(slac_measurements.BaseModel):
     median_filter_size: Optional[int] = None
     threshold: float | Literal["mean_image", "all_images"] | None = None
     threshold_multiplier: float = 1.0
-    n_stds: int = 8
+    n_stds: float | tuple[float, float] = 8
     center: bool = False
     crop: bool = False
     min_blob_size: Optional[int] = None
@@ -227,7 +228,7 @@ def center_images(
 
 def calc_crop_ranges(
     images,
-    n_stds: int = 8,
+    n_stds: float | tuple[float, float] = 8,
     image_fitter=compute_blob_stats,
     filter_size: int = 5,
     symmetric: bool = False,
@@ -239,8 +240,9 @@ def calc_crop_ranges(
     ----------
     images : np.ndarray
         Batch of images with shape (..., x size, y size).
-    n_stds : int, optional
-        Number of standard deviations (RMS size) to include in the crop range. Default is 8.
+    n_stds : float or tuple of float, optional
+        Number of standard deviations (RMS size) to include in the crop range, either
+        one value or (x, y). Default is 8.
     image_fitter : Callable, optional
         Function to compute centroid and RMS size from an image. Default is compute_blob_stats.
     symmetric : bool, optional
@@ -382,7 +384,7 @@ def process_images(
     median_filter_size: Optional[int] = None,
     threshold: float | Literal["mean_image", "all_images"] | None = None,
     threshold_multiplier: float = 1.0,
-    n_stds: int = 8,
+    n_stds: float | tuple[float, float] = 8,
     center: bool = False,
     crop: bool = False,
     image_centroids: Optional[np.ndarray] = None,
@@ -415,8 +417,9 @@ def process_images(
         image; "all_images" uses it on the positive pixel values of all images together.
     threshold_multiplier : float, optional
         Multiplier for the threshold value. Default is 1.0.
-    n_stds : int, optional
-        Number of standard deviations for cropping. Default is 8.
+    n_stds : float or tuple of float, optional
+        Number of standard deviations for cropping, either one value or (x, y).
+        Default is 8.
     center : bool, optional
         If True, center images using the image fitter. Default is False.
     crop : bool, optional
