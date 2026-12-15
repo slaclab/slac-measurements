@@ -299,7 +299,7 @@ def _build_profiles(
     """Build calibrated pos/signal dicts from analysis profiles."""
     from slac_measurements.wires.analysis.coordinates import stage_to_beam
 
-    default_det = metadata.default_detector
+    default_det = metadata.rms_detector or metadata.default_detector
     pos = {}
     signal = {}
     for tag in ("x", "y", "u"):
@@ -328,7 +328,7 @@ def _build_beam_struct(
     from slac_measurements.wires.analysis.coordinates import stage_to_beam
 
     metadata = result.collection_result.metadata
-    default_det = metadata.default_detector
+    default_det = metadata.rms_detector or metadata.default_detector
     fit_result = result.fit_result
 
     stats = np.zeros(6, dtype=np.float64)
@@ -595,7 +595,7 @@ def analysis_result_to_mat(
     pos, signal = _build_profiles(result, metadata)
 
     # --- selectPMT ---
-    default_det = metadata.default_detector
+    default_det = metadata.rms_detector or metadata.default_detector
     if default_det and pmt_ordered:
         det_base = default_det.rsplit(":", 1)[0] if has_sector else default_det
         try:
