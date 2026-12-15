@@ -299,15 +299,15 @@ def _build_profiles(
     """Build calibrated pos/signal dicts from analysis profiles."""
     from slac_measurements.wires.analysis.coordinates import stage_to_beam
 
-    default_det = metadata.default_detector
+    det = metadata.rms_detector or metadata.default_detector
     pos = {}
     signal = {}
     for tag in ("x", "y", "u"):
-        if tag in result.profiles and default_det:
+        if tag in result.profiles and det:
             prof = result.profiles[tag]
             positions_beam = stage_to_beam(prof.positions, tag, metadata.install_angle)
             pos[tag] = positions_beam.astype(np.float64)
-            det_data = prof.detectors.get(default_det)
+            det_data = prof.detectors.get(det)
             signal[tag] = (
                 det_data.values.astype(np.float64)
                 if det_data is not None
@@ -328,7 +328,7 @@ def _build_beam_struct(
     from slac_measurements.wires.analysis.coordinates import stage_to_beam
 
     metadata = result.collection_result.metadata
-    default_det = metadata.default_detector
+    det = metadata.rms_detector or metadata.default_detector
     fit_result = result.fit_result
 
     stats = np.zeros(6, dtype=np.float64)
@@ -338,8 +338,8 @@ def _build_beam_struct(
     stat_map = {"x": x_stat, "y": y_stat, "u": u_stat}
 
     for i, tag in enumerate(("x", "y")):
-        if tag in fit_result and default_det:
-            det_fit = fit_result[tag].detectors.get(default_det)
+        if tag in fit_result and det:
+            det_fit = fit_result[tag].detectors.get(det)
             if det_fit is not None:
                 mean_beam = stage_to_beam(
                     np.array([det_fit.mean]), tag, metadata.install_angle
@@ -349,8 +349,8 @@ def _build_beam_struct(
                 stat_map[tag][1] = mean_beam
                 stat_map[tag][2] = det_fit.sigma
 
-    if "u" in fit_result and default_det:
-        u_fit = fit_result["u"].detectors.get(default_det)
+    if "u" in fit_result and det:
+        u_fit = fit_result["u"].detectors.get(det)
         if u_fit is not None:
             sigma_u = u_fit.sigma
             sigma_x = stats[2] if stats[2] > 0 else 0.0
@@ -362,8 +362,8 @@ def _build_beam_struct(
             stat_map["u"][2] = sigma_u
 
     for tag in ("x", "y", "u"):
-        if tag in result.profiles and default_det:
-            det_data = result.profiles[tag].detectors.get(default_det)
+        if tag in result.profiles and det:
+            det_data = result.profiles[tag].detectors.get(det)
             if det_data is not None and len(det_data.values) > 1:
                 p = pos[tag]
                 if len(p) > 1:
@@ -379,8 +379,8 @@ def _build_beam_struct(
     stat_std_map = {"x": x_stat_std, "y": y_stat_std, "u": u_stat_std}
 
     for tag in ("x", "y", "u"):
-        if tag in fit_result and default_det:
-            det_fit = fit_result[tag].detectors.get(default_det)
+        if tag in fit_result and det:
+            det_fit = fit_result[tag].detectors.get(det)
             if det_fit is not None:
                 sig = det_fit.sigma
                 amp = det_fit.amplitude
@@ -443,8 +443,8 @@ def _build_beam_struct(
 
     for tag in ("x", "y", "u"):
         prof_key = f"prof{tag}"
-        if tag in result.profiles and tag in fit_result and default_det:
-            det_fit = fit_result[tag].detectors.get(default_det)
+        if tag in result.profiles and tag in fit_result and det:
+            det_fit = fit_result[tag].detectors.get(det)
             p = pos[tag]
             s = signal[tag]
             if det_fit is not None and len(p) > 0:
@@ -595,9 +595,9 @@ def analysis_result_to_mat(
     pos, signal = _build_profiles(result, metadata)
 
     # --- selectPMT ---
-    default_det = metadata.default_detector
-    if default_det and pmt_ordered:
-        det_base = default_det.rsplit(":", 1)[0] if has_sector else default_det
+    det = metadata.rms_detector or metadata.default_detector
+    if det and pmt_ordered:
+        det_base = det.rsplit(":", 1)[0] if has_sector else det
         try:
             select_pmt = np.float64(pmt_ordered.index(det_base) + 1)
         except ValueError:
