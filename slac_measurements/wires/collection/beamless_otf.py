@@ -44,6 +44,7 @@ def run_beamless_otf_scan(
         beampath=None,
         detectors=None,
         default_detector=None,
+        jitter_bpms=[],
         scan_ranges={
             "x": tuple(device.x_range),
             "y": tuple(device.y_range),

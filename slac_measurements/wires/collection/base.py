@@ -191,6 +191,8 @@ class BaseWireMeasurementCollection(
             active_profiles=self.beam_profile_device.active_profiles(),
             install_angle=self.beam_profile_device.install_angle,
             charge_toroids=self.beam_profile_device.metadata.charge_toroids,
+            # Always a list so None in a loaded file means "not recorded".
+            jitter_bpms=list(self.beam_profile_device.metadata.jitter_bpms or []),
             notes=None,
         )
 
